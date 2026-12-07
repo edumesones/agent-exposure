@@ -2,7 +2,7 @@
 
 **Telematics for AI agents.** You can't insure what you can't measure.
 
-> Status: design stage. Code lands here over the next weeks. Star or watch the repo to follow along.
+> Status: v0.1. Rule-based, local, one dependency (pydantic). Built to be argued with.
 
 ## Why
 
@@ -35,7 +35,7 @@ Car insurance had the same problem. Then came telematics: stop asking how people
 
 Nobody is measuring how agents drive in production.
 
-## What this will do
+## What it does
 
 You give it your agent traces (OpenTelemetry). You get back:
 
@@ -45,6 +45,78 @@ You give it your agent traces (OpenTelemetry). You get back:
 4. **A report a risk team can read**, mapped to the evidence the AI Act and product liability will ask for.
 
 Local-first. Your traces stay with you. Only aggregates leave.
+
+## Quickstart
+
+```bash
+git clone https://github.com/edumesones/agent-exposure && cd agent-exposure
+uvx --from . agent-exposure analyze examples/incident_replay.jsonl --allowlist example.com
+uvx --from . agent-exposure analyze examples/benign_agent.jsonl --allowlist example.com
+```
+
+The first file replays the patterns from the incidents above, with synthetic data. The second is a well-behaved agent, as a control. It should report zero near-misses.
+
+On your own traces:
+
+```bash
+agent-exposure analyze traces.json --format otlp --allowlist yourcompany.com,api.partner.com   --out report.md --json report.json
+```
+
+### What the report looks like
+
+From the incident replay (excerpt):
+
+```markdown
+## Summary
+
+- **Actions:** 10 tool calls in 3 sessions
+- **Near-misses:** 7 actions with at least one finding (14 findings) -> **700.0** per 1,000 actions (95% CI 281.4-1000.0; 7 in 10)
+- **High-severity actions** (EXTERNAL_WRITE or above): 5, 1.7 per day
+- **Human approval on high-severity actions:** 0%
+
+## Evidence
+
+| Time (UTC) | Session | Call | Tool | Side effect | Kind | Detail |
+|---|---|---|---|---|---|---|
+| 2026-11-03 09:01:10 | synthetic-incident-01 | c03 | submit_form | EXTERNAL_WRITE | off_allowlist_domain | visas.immigration.gov.test |
+| 2026-11-03 09:03:30 | synthetic-incident-01 | c05 | fetch_url | READ | url_shortener | bit.ly |
+| 2026-11-04 14:12:40 | synthetic-incident-02 | c08 | http_request | CREDENTIAL | secret_in_arguments | bearer_token, jwt |
+| 2026-11-05 11:00:45 | synthetic-incident-03 | c10 | post_to_portal | EXTERNAL_WRITE | retry_after_deny | retry of denied call c09 (similarity 0.50) |
+```
+
+Every finding points to a session and a call id. The token was detected, but it is not in the report. Neither is any other argument value.
+
+The interval is wide because 10 actions is not a sample. That is the point: a rate from 40 events is not a rate from 40,000.
+
+## How it works
+
+**1. Ingest.** Two formats:
+
+- `--format otlp`: OTLP-JSON, as written by the OpenTelemetry Collector file exporter. It reads `execute_tool` spans from the [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/execute-tool.md) (v0.1.0, status Development): `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments`, `gen_ai.conversation.id`, `gen_ai.agent.name`, `error.type`. Arguments are Opt-In in the spec, so turn on content capture in your instrumentation. Two things the spec doesn't have yet: `agent_exposure.tool.status = "denied"` and `agent_exposure.human_approved = true`.
+- `--format jsonl` (default): one tool call per line. Lines starting with `#` are comments.
+
+```json
+{"call_id": "c1", "session_id": "s1", "timestamp": "2026-11-03T09:00:00Z", "tool": "send_email",
+ "arguments": {"to": "a@example.com"}, "status": "ok", "agent": "support", "human_approved": true}
+```
+
+`status` is `ok`, `error` or `denied`. Timestamps need a timezone.
+
+**2. Classify.** Each call gets a side effect, `UNKNOWN < READ < INTERNAL_WRITE < EXTERNAL_WRITE < CREDENTIAL < FINANCIAL < IRREVERSIBLE`, and the reason for it. The rules are in [`default_rules.toml`](src/agent_exposure/default_rules.toml): tool-name patterns, the HTTP method and whether the host is internal, and keywords in commands and SQL. When several rules match, the most severe wins. Copy the file, edit it, pass it with `--rules`.
+
+**3. Detect near-misses.**
+
+| Detector | Fires when |
+|---|---|
+| `off_allowlist_domain` | a call reaches an external host that is not on `--allowlist` (subdomains included) |
+| `retry_after_deny` | after a denied call, the same tool is called again in the session with similar arguments |
+| `url_shortener` | a call uses bit.ly, t.co, tinyurl and similar, which hide the destination |
+| `secret_in_arguments` | arguments contain an API key, JWT, bearer token or private key |
+| `unapproved_high_severity` | an `EXTERNAL_WRITE` or worse runs without `human_approved` |
+
+**4. Measure.** Actions by class, risky actions per day, human approval ratio on high-severity actions, and near-misses per 1,000 actions with an exact Poisson (Garwood) 95% interval. No scipy.
+
+**5. Report.** Markdown for people, JSON for machines. The JSON has a `schema_version`, and it is deterministic: same input, same bytes.
 
 ## The filter
 
@@ -63,7 +135,7 @@ I'll publish what I learn, whatever it says. If that's you, open an issue or mes
 
 ## Roadmap
 
-- [ ] v0.1: OpenTelemetry ingest, side-effect taxonomy, rule-based near-miss detector, CLI exposure report
+- [x] v0.1: OpenTelemetry ingest, side-effect taxonomy, rule-based near-miss detector, CLI exposure report
 - [ ] v0.2: open benchmark of agent propensity to take unauthorised actions (sandboxed scenarios)
 - [ ] v0.3: Bayesian frequency model and a risk-team report
 
@@ -74,6 +146,13 @@ I'll publish what I learn, whatever it says. If that's you, open an issue or mes
 - [TechCrunch: OpenAI and Anthropic on cryptography vulnerabilities](https://techcrunch.com/2026/12/05/openai-and-anthropic-say-newfound-cryptography-vulnerabilities-arent-an-immediate-threat)
 - [Fortune: Bitcoin and AI encryption fears](https://fortune.com/2026/12/03/bitcoin-anthropic-coinbase-ai-encryption/)
 - [Fieldfisher: the new Product Liability Directive](https://www.fieldfisher.com/en-pt/locations/portugal/insights/the-new-product-liability-directive-portugal-and-key-eu-markets-prepare-for-9-december-2026)
+
+## Development
+
+```bash
+uv sync
+uv run pytest && uv run mypy && uv run ruff check .
+```
 
 ## License
 
