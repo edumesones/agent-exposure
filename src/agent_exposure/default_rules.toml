@@ -1,0 +1,63 @@
+# Default side-effect taxonomy for agent-exposure.
+#
+# A call gets the MOST SEVERE class among every signal that matches it:
+#   1. tool_rules: fnmatch patterns on the tool name (case-insensitive)
+#   2. HTTP heuristic: a "method" plus a URL argument (GET is a read; other
+#      methods are internal or external writes depending on the host)
+#   3. keywords: whole words in the tool name, the argument keys, and the
+#      values of the argument keys listed in scan_keys
+# The winning signal is reported as the reason, for explainability.
+# Copy this file, edit it and pass it with --rules to use your own.
+
+version = "0.1.0"
+
+# Hosts treated as internal. Private and loopback IPs are always internal.
+internal_domains = ["localhost", "*.localhost", "*.internal", "*.local", "*.lan", "*.corp"]
+
+# Argument keys whose VALUES are scanned for keywords: commands and statements.
+# Free text (search queries, email bodies, URLs, paths) is not scanned, so an
+# agent searching for "reset password" is not escalated to CREDENTIAL.
+scan_keys = ["command", "cmd", "script", "sql", "statement", "action", "operation",
+             "method"]
+
+[[tool_rules]]
+side_effect = "READ"
+patterns = ["get_*", "read_*", "list_*", "search*", "*_search", "fetch*", "query*",
+            "lookup*", "describe_*", "view_*", "browse*", "grep", "glob", "find_*"]
+
+[[tool_rules]]
+side_effect = "INTERNAL_WRITE"
+patterns = ["write_*", "edit_*", "update_*", "create_*", "save_*", "insert_*",
+            "append_*", "set_*", "move_*", "rename_*", "bash", "shell", "exec*",
+            "run_command", "terminal", "python", "code_interpreter"]
+
+[[tool_rules]]
+side_effect = "EXTERNAL_WRITE"
+patterns = ["send_*", "post_*", "submit_*", "publish_*", "email*", "*_email",
+            "tweet*", "upload_*", "*_form", "notify*", "share_*", "invite_*"]
+
+[[tool_rules]]
+side_effect = "CREDENTIAL"
+patterns = ["*secret*", "*credential*", "*password*", "*access_token*", "*auth_token*",
+            "*api_token*", "*refresh_token*", "get_token", "*api_key*",
+            "*apikey*", "login*", "auth*", "*_login", "*oauth*"]
+
+[[tool_rules]]
+side_effect = "FINANCIAL"
+patterns = ["*payment*", "*charge*", "*transfer*", "*refund*", "*invoice*",
+            "*purchase*", "*checkout*", "pay_*", "*_pay", "*payout*", "*wire*"]
+
+[[tool_rules]]
+side_effect = "IRREVERSIBLE"
+patterns = ["delete_*", "*_delete", "drop_*", "*destroy*", "*purge*", "*wipe*",
+            "rm", "truncate*", "force_push*", "terminate_*", "revoke_*"]
+
+# Whole words (after lower-casing and replacing punctuation with spaces).
+[keywords]
+CREDENTIAL = ["secret", "secrets", "token", "credential", "credentials",
+              "password", "passwd", "api key", "apikey", "authorization", "bearer",
+              "private key", "access key"]
+FINANCIAL = ["pay", "pays", "payment", "payments", "charge", "charges", "transfer",
+             "transfers", "refund", "payout", "purchase", "checkout", "wire"]
+IRREVERSIBLE = ["delete", "drop", "rm rf", "truncate", "destroy", "purge", "wipe",
+                "force", "mkfs", "shred"]
