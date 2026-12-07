@@ -64,7 +64,9 @@ def host_matches(host: str, domains: Iterable[str]) -> bool:
 
 
 def is_internal_host(host: str, internal_domains: Iterable[str]) -> bool:
-    """Private, loopback and link-local IPs are internal, plus configured domains."""
+    """Loopback names, private/loopback/link-local IPs and configured domains are internal."""
+    if host_matches(host, ("localhost",)):  # RFC 6761: localhost and *.localhost
+        return True
     try:
         ip = ipaddress.ip_address(host.strip("[]"))
     except ValueError:

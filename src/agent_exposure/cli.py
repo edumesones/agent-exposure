@@ -16,9 +16,7 @@ def _domains(values: Sequence[str]) -> list[str]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="agent-exposure", description="Telematics for AI agents."
-    )
+    parser = argparse.ArgumentParser(prog="agent-exposure", description="Telematics for AI agents.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -33,7 +31,9 @@ def _parser() -> argparse.ArgumentParser:
         help="domains the agent may reach, comma-separated; subdomains included; repeatable",
     )
     analyze.add_argument("--rules", type=Path, help="custom taxonomy TOML (default: built-in)")
-    analyze.add_argument("--out", type=Path, help="write the Markdown report here (default: stdout)")
+    analyze.add_argument(
+        "--out", type=Path, help="write the Markdown report here (default: stdout)"
+    )
     analyze.add_argument("--json", type=Path, help="also write the JSON report here")
     return parser
 

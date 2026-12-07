@@ -10,7 +10,13 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 
-from agent_exposure._args import extract_hosts, flatten, host_matches, is_internal_host, iter_strings
+from agent_exposure._args import (
+    extract_hosts,
+    flatten,
+    host_matches,
+    is_internal_host,
+    iter_strings,
+)
 from agent_exposure.models import ClassifiedCall, NearMiss, NearMissKind, Status
 
 URL_SHORTENERS: tuple[str, ...] = (

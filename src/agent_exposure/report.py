@@ -15,7 +15,7 @@ from agent_exposure import __version__
 from agent_exposure.metrics import ExposureMetrics, RateCI
 from agent_exposure.models import HIGH_SEVERITY, ClassifiedCall, NearMiss
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION: Literal["1"] = "1"
 
 
 class Report(BaseModel):
