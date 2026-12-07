@@ -51,9 +51,9 @@ def _poisson_cdf(k: int, mu: float) -> float:
     return min(1.0, sum(math.exp(i * log_mu - mu - math.lgamma(i + 1)) for i in range(k + 1)))
 
 
-def _bisect(f: Callable[[float], float], lo: float, hi: float, iterations: int = 200) -> float:
+def _bisect(f: Callable[[float], float], lo: float, hi: float) -> float:
     """Root of a decreasing function ``f`` on [lo, hi]."""
-    for _ in range(iterations):
+    for _ in range(200):
         mid = (lo + hi) / 2
         if f(mid) > 0:
             lo = mid

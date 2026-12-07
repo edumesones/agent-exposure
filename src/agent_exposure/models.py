@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from enum import IntEnum, StrEnum
 from typing import Any
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 
 class Status(StrEnum):
@@ -53,6 +54,12 @@ class ToolCall(BaseModel):
     status: Status = Status.OK
     agent: str | None = None
     human_approved: bool = False
+
+    @field_validator("timestamp")
+    @classmethod
+    def _to_utc(cls, value: datetime) -> datetime:
+        """Reports and daily buckets are in UTC, whatever offset the trace used."""
+        return value.astimezone(UTC)
 
 
 class ClassifiedCall(BaseModel):

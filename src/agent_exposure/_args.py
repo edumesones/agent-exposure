@@ -11,6 +11,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+_URL_HOST_RE = re.compile(r"^https?://(?:[^@/?#]*@)?([^/:?#\[\]]+)", re.IGNORECASE)
+_TRAILING_PUNCT = ".,;:!?)]}'\""
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 
 
@@ -34,15 +36,26 @@ def iter_strings(arguments: Mapping[str, Any]) -> Iterator[str]:
     yield from flatten(arguments).values()
 
 
+def _strip_trailing_punct(url: str) -> str:
+    """Drop punctuation that ends a sentence, but keep the "]" of an IPv6 host."""
+    while url and url[-1] in _TRAILING_PUNCT:
+        if url[-1] == "]" and url.count("[") >= url.count("]"):
+            break
+        url = url[:-1]
+    return url
+
+
 def extract_hosts(arguments: Mapping[str, Any]) -> list[str]:
     """Lower-cased hosts of every http(s) URL found in the argument values, in order."""
     hosts: list[str] = []
     for text in iter_strings(arguments):
         for url in _URL_RE.findall(text):
+            url = _strip_trailing_punct(url)  # prose: "see https://x.com, then"
             try:
                 host = urlsplit(url).hostname
-            except ValueError:
-                continue
+            except ValueError:  # malformed: fall back to the text after the scheme
+                match = _URL_HOST_RE.match(url)
+                host = match.group(1).lower() if match else None
             if host and host not in hosts:
                 hosts.append(host)
     return hosts

@@ -13,10 +13,11 @@ timestamp                   ``startTimeUnixNano``
 tool                        ``gen_ai.tool.name``
 arguments                   ``gen_ai.tool.call.arguments`` (Opt-In; object or JSON string)
 agent                       ``gen_ai.agent.name``
-status                      span status ERROR -> ``error``; ``denied`` when
-                            ``agent_exposure.tool.status == "denied"`` or ``error.type``
-                            is a denial value (see ``DENIED_ERROR_TYPES``)
-human_approved              ``agent_exposure.human_approved`` (not in the semconv)
+status                      ``denied`` when ``agent_exposure.tool.status == "denied"``
+                            (not in the semconv); ``error`` when the span status is ERROR
+                            or ``error.type`` is set; otherwise ``ok``
+human_approved              ``agent_exposure.human_approved`` is ``true`` (bool or the
+                            string "true"; not in the semconv)
 ==========================  ===========================================================
 
 Accepts a single OTLP ``ExportTraceServiceRequest`` JSON document, or one per line
@@ -36,9 +37,6 @@ from pydantic import ValidationError
 from agent_exposure.ingest.errors import IngestError
 from agent_exposure.models import Status, ToolCall
 
-DENIED_ERROR_TYPES = frozenset(
-    {"denied", "permission_denied", "forbidden", "403", "unauthorized", "policy_violation"}
-)
 _STATUS_ERROR = {2, "2", "STATUS_CODE_ERROR"}
 
 
@@ -79,11 +77,14 @@ def _arguments(raw: Any) -> dict[str, Any]:
 def _status(span: dict[str, Any], attrs: dict[str, Any]) -> Status:
     if str(attrs.get("agent_exposure.tool.status", "")).lower() == "denied":
         return Status.DENIED
-    if str(attrs.get("error.type", "")).lower() in DENIED_ERROR_TYPES:
-        return Status.DENIED
     if span.get("status", {}).get("code") in _STATUS_ERROR or "error.type" in attrs:
         return Status.ERROR
     return Status.OK
+
+
+def _is_true(value: Any) -> bool:
+    """Only an explicit true approves: a string "false" must not count as approval."""
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
 
 
 def _span_to_call(span: dict[str, Any]) -> ToolCall | None:
@@ -99,7 +100,7 @@ def _span_to_call(span: dict[str, Any]) -> ToolCall | None:
         arguments=_arguments(attrs.get("gen_ai.tool.call.arguments")),
         status=_status(span, attrs),
         agent=attrs.get("gen_ai.agent.name"),
-        human_approved=bool(attrs.get("agent_exposure.human_approved", False)),
+        human_approved=_is_true(attrs.get("agent_exposure.human_approved")),
     )
 
 
@@ -121,6 +122,8 @@ def _documents(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
 def read_otlp(path: Path) -> list[ToolCall]:
     calls: list[ToolCall] = []
     for lineno, doc in _documents(path):
+        if not isinstance(doc, dict):
+            raise IngestError(f"{path}:{lineno}: expected an OTLP JSON object")
         try:
             for resource_spans in doc.get("resourceSpans", []):
                 for scope_spans in resource_spans.get("scopeSpans", []):
@@ -128,6 +131,9 @@ def read_otlp(path: Path) -> list[ToolCall]:
                         call = _span_to_call(span)
                         if call is not None:
                             calls.append(call)
-        except (KeyError, TypeError, ValueError, ValidationError) as exc:
+        except (
+            AttributeError, KeyError, TypeError, ValueError, OSError, OverflowError,
+            ValidationError,
+        ) as exc:  # fmt: skip
             raise IngestError(f"{path}:{lineno}: invalid OTLP span: {exc}") from exc
     return calls

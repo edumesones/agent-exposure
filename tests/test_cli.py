@@ -74,3 +74,14 @@ def test_errors_exit_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> No
     bad.write_text("nope\n", encoding="utf-8")
     assert main(["analyze", str(bad)]) == 2
     assert "bad.jsonl:1" in capsys.readouterr().err
+
+
+def test_empty_trace_is_an_error_not_a_clean_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("# nothing here\n", encoding="utf-8")
+    assert main(["analyze", str(empty)]) == 2
+    assert "no tool calls found" in capsys.readouterr().err
+    native = EXAMPLES / "benign_agent.jsonl"  # wrong --format: no execute_tool spans
+    assert main(["analyze", str(native), "--format", "otlp"]) == 2

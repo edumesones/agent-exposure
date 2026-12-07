@@ -127,3 +127,29 @@ def test_detect_all_is_sorted_by_time() -> None:
     assert {n.kind for n in found} == {
         K.UNAPPROVED_HIGH_SEVERITY, K.URL_SHORTENER, K.OFF_ALLOWLIST_DOMAIN,
     }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("text", "hosts"),
+    [
+        ("see https://example.com, then", ["example.com"]),
+        ("(https://example.com/a).", ["example.com"]),
+        ("see [https://bit.ly] now", ["bit.ly"]),
+        ("http://[::1]:8080/x", ["::1"]),
+        ("http://[2001:db8::1]", ["2001:db8::1"]),
+        ("call http://[2001:db8::1].", ["2001:db8::1"]),
+        ("go https://evil.test]x/p", ["evil.test"]),  # unparseable: fallback keeps the host
+        ("https://user@evil.test/x", ["evil.test"]),
+    ],
+)
+def test_url_hosts_in_prose(text: str, hosts: list[str]) -> None:
+    from agent_exposure._args import extract_hosts
+
+    assert extract_hosts({"body": text}) == hosts
+
+
+def test_prose_url_on_allowlist_is_not_flagged() -> None:
+    calls = [classified("send_email", {"body": "Docs: https://help.example.com, thanks"})]
+    assert nearmiss.off_allowlist_domain(calls, ["example.com"]) == []
+    shortened = [classified("post", {"body": "see [https://bit.ly/x]"})]
+    assert [n.kind for n in nearmiss.url_shortener(shortened)] == [K.URL_SHORTENER]

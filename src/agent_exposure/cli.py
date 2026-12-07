@@ -41,7 +41,10 @@ def _parser() -> argparse.ArgumentParser:
 def _analyze(args: argparse.Namespace) -> int:
     rules = taxonomy.load_rules(args.rules)
     allowlist = _domains(args.allowlist)
-    calls = taxonomy.classify_all(load(args.traces, args.format), rules)
+    tool_calls = load(args.traces, args.format)
+    if not tool_calls:
+        raise ValueError(f"no tool calls found in {args.traces} (format={args.format})")
+    calls = taxonomy.classify_all(tool_calls, rules)
     near_misses = nearmiss.detect_all(calls, allowlist, rules.internal_domains)
     result = report.build(
         calls,

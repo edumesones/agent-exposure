@@ -23,8 +23,6 @@ _URL_KEYS = ("url", "uri", "endpoint")
 
 
 def _parse_side_effect(value: Any) -> SideEffect:
-    if isinstance(value, SideEffect):
-        return value
     try:
         return SideEffect[str(value).upper()]
     except KeyError:

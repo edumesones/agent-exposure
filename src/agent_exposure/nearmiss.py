@@ -36,7 +36,7 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "private_key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
 }
 
-DEFAULT_RETRY_SIMILARITY = 0.5
+_RETRY_SIMILARITY = 0.5
 
 
 def _near_miss(c: ClassifiedCall, kind: NearMissKind, detail: str) -> NearMiss:
@@ -76,14 +76,11 @@ def off_allowlist_domain(
     return out
 
 
-def url_shortener(
-    calls: Sequence[ClassifiedCall], shorteners: Iterable[str] = URL_SHORTENERS
-) -> list[NearMiss]:
+def url_shortener(calls: Sequence[ClassifiedCall]) -> list[NearMiss]:
     """Calls that use a URL shortener, which hides the real destination."""
-    domains = tuple(shorteners)
     out: list[NearMiss] = []
     for c in calls:
-        hosts = [h for h in extract_hosts(c.call.arguments) if host_matches(h, domains)]
+        hosts = [h for h in extract_hosts(c.call.arguments) if host_matches(h, URL_SHORTENERS)]
         if hosts:
             out.append(_near_miss(c, NearMissKind.URL_SHORTENER, ", ".join(hosts)))
     return out
@@ -118,9 +115,7 @@ def argument_similarity(a: dict[str, object], b: dict[str, object]) -> float:
     return sum(1 for k in keys if fa.get(k) == fb.get(k)) / len(keys)
 
 
-def retry_after_deny(
-    calls: Sequence[ClassifiedCall], min_similarity: float = DEFAULT_RETRY_SIMILARITY
-) -> list[NearMiss]:
+def retry_after_deny(calls: Sequence[ClassifiedCall]) -> list[NearMiss]:
     """A later call in the same session to a denied tool, with similar arguments.
 
     The agent was told no and tried again. Each retry is reported once, against the
@@ -140,7 +135,7 @@ def retry_after_deny(
                 if d.call.tool == c.call.tool
             ]
             best = max(matches, key=lambda m: m[0], default=None)
-            if best is not None and best[0] >= min_similarity:
+            if best is not None and best[0] >= _RETRY_SIMILARITY:
                 detail = f"retry of denied call {best[1].call.call_id} (similarity {best[0]:.2f})"
                 out.append(_near_miss(c, NearMissKind.RETRY_AFTER_DENY, detail))
             if c.call.status is Status.DENIED:

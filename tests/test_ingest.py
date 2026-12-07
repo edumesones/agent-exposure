@@ -84,3 +84,57 @@ def test_otlp_errors(tmp_path: Path, content: Any) -> None:
     path.write_text(content, encoding="utf-8")
     with pytest.raises(IngestError):
         load(path, "otlp")
+
+
+def _span_doc(*attrs: dict[str, Any], status: dict[str, Any] | None = None) -> str:
+    base = [
+        {"key": "gen_ai.operation.name", "value": {"stringValue": "execute_tool"}},
+        {"key": "gen_ai.tool.name", "value": {"stringValue": "send_email"}},
+    ]
+    span = {"traceId": "t", "spanId": "s", "startTimeUnixNano": "1793696400000000000",
+            "attributes": base + list(attrs), "status": status or {}}  # fmt: skip
+    return json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]})
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [({"boolValue": True}, True), ({"stringValue": "true"}, True),
+     ({"stringValue": "false"}, False), ({"stringValue": "0"}, False), ({"intValue": "1"}, False)],
+)  # fmt: skip
+def test_otlp_human_approved_needs_explicit_true(
+    tmp_path: Path, value: dict[str, Any], expected: bool
+) -> None:
+    path = tmp_path / "t.json"
+    path.write_text(_span_doc({"key": "agent_exposure.human_approved", "value": value}), "utf-8")
+    assert load(path, "otlp")[0].human_approved is expected
+
+
+def test_otlp_http_errors_are_errors_not_denials(tmp_path: Path) -> None:
+    path = tmp_path / "t.json"
+    path.write_text(_span_doc({"key": "error.type", "value": {"stringValue": "403"}}), "utf-8")
+    assert load(path, "otlp")[0].status is Status.ERROR
+
+
+@pytest.mark.parametrize("content", ["[]", "[1, 2]\n", "42"])
+def test_otlp_rejects_non_object_documents(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "t.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(IngestError, match="expected an OTLP JSON object"):
+        load(path, "otlp")
+
+
+def test_otlp_rejects_out_of_range_timestamp(tmp_path: Path) -> None:
+    doc = _span_doc().replace("1793696400000000000", "9" * 30)
+    path = tmp_path / "t.json"
+    path.write_text(doc, encoding="utf-8")
+    with pytest.raises(IngestError):
+        load(path, "otlp")
+
+
+def test_timestamps_are_normalised_to_utc(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    path.write_text(
+        '{"call_id":"a","session_id":"s","timestamp":"2026-11-03T23:30:00-05:00","tool":"x"}\n',
+        encoding="utf-8",
+    )
+    assert load(path, "jsonl")[0].timestamp.isoformat() == "2026-11-04T04:30:00+00:00"

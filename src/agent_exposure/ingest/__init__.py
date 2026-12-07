@@ -12,7 +12,7 @@ from agent_exposure.models import ToolCall
 
 Format = Literal["jsonl", "otlp"]
 
-__all__ = ["Format", "IngestError", "load", "read_jsonl", "read_otlp"]
+__all__ = ["Format", "IngestError", "load"]
 
 
 def load(path: Path, fmt: Format) -> list[ToolCall]:
