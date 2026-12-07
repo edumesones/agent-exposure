@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest
+      - name: Acceptance (v0.1)
+        run: |
+          uvx --from . agent-exposure analyze examples/incident_replay.jsonl --allowlist example.com --json incident.json > /dev/null
+          uvx --from . agent-exposure analyze examples/benign_agent.jsonl --allowlist example.com --json benign.json > /dev/null
+          python - <<'EOF'
+          import json
+          inc = json.load(open("incident.json"))["metrics"]["near_misses_by_kind"]
+          for kind in ("off_allowlist_domain", "url_shortener", "secret_in_arguments", "retry_after_deny"):
+              assert inc[kind] > 0, kind
+          assert json.load(open("benign.json"))["metrics"]["near_miss_actions"] == 0
+          print("acceptance ok")
+          EOF
