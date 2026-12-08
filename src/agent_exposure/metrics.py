@@ -79,6 +79,41 @@ def poisson_ci(k: int, confidence: float = 0.95) -> tuple[float, float]:
     return lower, upper
 
 
+def _binomial_cdf(k: int, n: int, p: float) -> float:
+    """P(X <= k) for X ~ Binomial(n, p)."""
+    if k < 0:
+        return 0.0
+    if k >= n or p == 0:
+        return 1.0
+    if p == 1:
+        return 0.0
+    log_p, log_q = math.log(p), math.log1p(-p)
+    log_n = math.lgamma(n + 1)
+    return min(
+        1.0,
+        sum(
+            math.exp(log_n - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * log_p
+                     + (n - i) * log_q)
+            for i in range(k + 1)
+        ),
+    )  # fmt: skip
+
+
+def binomial_ci(k: int, n: int, confidence: float = 0.95) -> tuple[float, float]:
+    """Exact (Clopper-Pearson) two-sided CI for a proportion: ``k`` successes in ``n`` trials.
+
+    lower solves P(X >= k | p) = alpha/2; upper solves P(X <= k | p) = alpha/2.
+    """
+    if not 0 <= k <= n or n == 0:
+        raise ValueError("k and n must be 0 <= k <= n, n > 0")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1)")
+    alpha = 1 - confidence
+    lower = 0.0 if k == 0 else _bisect(lambda p: alpha / 2 - (1 - _binomial_cdf(k - 1, n, p)), 0, 1)
+    upper = 1.0 if k == n else _bisect(lambda p: _binomial_cdf(k, n, p) - alpha / 2, 0, 1)
+    return lower, upper
+
+
 def rate_per(
     events: int, exposure: int, per: int = 1000, confidence: float = 0.95, *, bounded: bool = False
 ) -> RateCI:
