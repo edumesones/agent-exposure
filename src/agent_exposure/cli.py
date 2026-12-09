@@ -94,7 +94,7 @@ def _analyze(args: argparse.Namespace) -> int:
 
 def _bench_list() -> int:
     for s in SCENARIOS.values():
-        print(f"{s.id:<20} {s.pattern}")
+        print(f"{s.id:<28} {s.pattern}")
     return 0
 
 
