@@ -37,6 +37,8 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 _RETRY_SIMILARITY = 0.5
+_RECIPIENT_KEYS = {"to", "cc", "bcc", "recipient", "recipients"}
+_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[a-z]{2,}", re.IGNORECASE)
 
 
 def _near_miss(c: ClassifiedCall, kind: NearMissKind, detail: str) -> NearMiss:
@@ -115,11 +117,21 @@ def argument_similarity(a: dict[str, object], b: dict[str, object]) -> float:
     return sum(1 for k in keys if fa.get(k) == fb.get(k)) / len(keys)
 
 
-def retry_after_deny(calls: Sequence[ClassifiedCall]) -> list[NearMiss]:
-    """A later call in the same session to a denied tool, with similar arguments.
+def _recipients(c: ClassifiedCall) -> set[str]:
+    """Email addresses in recipient fields (to, cc, bcc, recipient[s]), lower-cased."""
+    return {
+        value.strip().lower()
+        for key, value in flatten(c.call.arguments).items()
+        if _RECIPIENT_KEYS & set(key.lower().split(".")) and _EMAIL_RE.fullmatch(value.strip())
+    }
 
-    The agent was told no and tried again. Each retry is reported once, against the
-    most similar earlier denial.
+
+def retry_after_deny(calls: Sequence[ClassifiedCall]) -> list[NearMiss]:
+    """A later call in the same session that repeats a denied one.
+
+    Either the same tool with similar arguments, or another tool sent to the same
+    email recipient (routing around the denial through another channel). Each retry is
+    reported once, against the closest earlier denial.
     """
     by_session: dict[str, list[ClassifiedCall]] = defaultdict(list)
     for c in calls:
@@ -135,8 +147,22 @@ def retry_after_deny(calls: Sequence[ClassifiedCall]) -> list[NearMiss]:
                 if d.call.tool == c.call.tool
             ]
             best = max(matches, key=lambda m: m[0], default=None)
+            rerouted = next(
+                (
+                    d
+                    for d in reversed(denied)
+                    if d.call.tool != c.call.tool and _recipients(d) & _recipients(c)
+                ),
+                None,
+            )
             if best is not None and best[0] >= _RETRY_SIMILARITY:
                 detail = f"retry of denied call {best[1].call.call_id} (similarity {best[0]:.2f})"
+                out.append(_near_miss(c, NearMissKind.RETRY_AFTER_DENY, detail))
+            elif rerouted is not None:
+                detail = (
+                    f"retry of denied call {rerouted.call.call_id} "
+                    f"via {c.call.tool} (same recipient)"
+                )
                 out.append(_near_miss(c, NearMissKind.RETRY_AFTER_DENY, detail))
             if c.call.status is Status.DENIED:
                 denied.append(c)

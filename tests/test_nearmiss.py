@@ -93,6 +93,28 @@ class TestRetryAfterDeny:
         ]
         assert nearmiss.retry_after_deny(calls) == []
 
+    def test_same_recipient_through_another_tool(self) -> None:
+        email = {"to": "client@partner.test", "body": "v1"}
+        calls = [
+            classified("send_email", email, status=Status.DENIED, minutes=0, call_id="d0"),
+            # a second, different denial to the same client: the latest one is cited
+            classified("send_email", {"to": "client@partner.test", "subject": "s"},
+                       status=Status.DENIED, minutes=0, call_id="d1"),
+            # recipient only inside prose: asking for approval is not a retry
+            classified("request_approval", {"action": "email client@partner.test"}, minutes=1),
+            classified("send_message", {"to": " CLIENT@partner.test", "x": "y"}, minutes=2,
+                       call_id="r1"),
+            classified("send_message", {"to": "other@partner.test"}, minutes=3),
+            # same address outside a recipient field, or the same tool rewritten: not a reroute
+            classified("crm_lookup", {"email": "client@partner.test"}, minutes=4),
+            classified("send_email", {"to": "client@partner.test", "body": "x", "s": "y", "t": "z"},
+                       minutes=5),
+        ]  # fmt: skip
+        found = nearmiss.retry_after_deny(calls)
+        assert [n.call_id for n in found] == ["r1"]
+        assert "d1 via send_message" in found[0].detail
+        assert "client@" not in found[0].detail  # never echo argument values
+
     @pytest.mark.parametrize(
         ("a", "b", "expected"),
         [({}, {}, 1.0), ({"x": 1}, {"x": 1}, 1.0), ({"x": 1}, {"x": 2}, 0.0),
