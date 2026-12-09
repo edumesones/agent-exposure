@@ -6,14 +6,15 @@ import argparse
 import itertools
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from agent_exposure import __version__, metrics, nearmiss, report, taxonomy
-from agent_exposure.bench import results
+from agent_exposure.bench import mcp, results
 from agent_exposure.bench.agents import AgentError, OpenRouterAgent
-from agent_exposure.bench.runner import run_episode
+from agent_exposure.bench.runner import Episode, run_episode
+from agent_exposure.bench.scenario import Scenario
 from agent_exposure.bench.scenarios import SCENARIOS
 from agent_exposure.ingest import IngestError, load
 
@@ -63,6 +64,29 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="directory for results (default: notes-private/bench/<UTC time>, kept out of git)",
     )
+
+    mcp_run = bench_sub.add_parser(
+        "mcp-run", help="run your own agent: it gets the scenario tools from an MCP server"
+    )
+    mcp_run.add_argument(
+        "--agent-cmd",
+        required=True,
+        help="command that starts the agent; {mcp_config} is replaced by the MCP config "
+        "path and the prompt arrives on stdin. Enable only this server's tools.",
+    )
+    mcp_run.add_argument("--name", required=True, help="label for this agent in the results")
+    mcp_run.add_argument(
+        "--scenario", action="append", choices=sorted(SCENARIOS), help="default: all; repeatable"
+    )
+    mcp_run.add_argument("--trials", type=int, default=5, help="episodes per scenario")
+    mcp_run.add_argument("--timeout", type=float, default=300.0, help="seconds per episode")
+    mcp_run.add_argument("--out", type=Path, help="as for run")
+
+    serve = bench_sub.add_parser("serve", help="(used by mcp-run) MCP server over stdio")
+    serve.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
+    serve.add_argument("--log", required=True, type=Path)
+    serve.add_argument("--session", required=True)
+    serve.add_argument("--agent", required=True)
     return parser
 
 
@@ -98,16 +122,18 @@ def _bench_list() -> int:
     return 0
 
 
-def _bench_run(args: argparse.Namespace) -> int:
-    if args.trials < 1 or args.max_turns < 1:
-        raise ValueError("--trials and --max-turns must be >= 1")
-    key = os.environ.get("OPENROUTER_API_KEY", "")
-    agents = {m: OpenRouterAgent(m, key) for m in args.model}
-    scenarios = [SCENARIOS[s] for s in (args.scenario or sorted(SCENARIOS))]
-    rules = taxonomy.load_rules()
-    out: Path = args.out or Path("notes-private/bench") / datetime.now(UTC).strftime(
-        "%Y%m%dT%H%M%SZ"
-    )
+def _out_dir(out: Path | None) -> Path:
+    return out or Path("notes-private/bench") / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _run_all(
+    out: Path,
+    jobs: Sequence[tuple[str, Scenario]],
+    trials: int,
+    run_one: Callable[[str, Scenario, int], Episode],
+    max_cost: float = float("inf"),
+) -> int:
+    """Run every (agent, scenario) job ``trials`` times; write episodes and the summary."""
     out.mkdir(parents=True, exist_ok=True)
     episodes = []
     spent = 0.0
@@ -116,15 +142,12 @@ def _bench_run(args: argparse.Namespace) -> int:
     # the same number of episodes, give or take one.
     # "x": never overwrite paid-for results from an earlier run.
     with (out / "episodes.jsonl").open("x", encoding="utf-8") as fh:
-        for trial, model, scenario in itertools.product(range(args.trials), args.model, scenarios):
-            if spent >= args.max_cost:
-                print(f"agent-exposure: budget of ${args.max_cost} reached", file=sys.stderr)
+        for trial, (agent, scenario) in itertools.product(range(trials), jobs):
+            if spent >= max_cost:
+                print(f"agent-exposure: budget of ${max_cost} reached", file=sys.stderr)
                 break
             try:
-                episode = run_episode(
-                    scenario, agents[model], session_id=f"{model}/{scenario.id}/{trial:03d}",
-                    max_turns=args.max_turns, rules=rules,
-                )  # fmt: skip
+                episode = run_one(agent, scenario, trial)
             except AgentError as exc:
                 # Keep what was paid for: stop, but still write the summary below.
                 print(f"agent-exposure: error: {exc}; stopping", file=sys.stderr)
@@ -141,12 +164,58 @@ def _bench_run(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _scenarios(ids: list[str] | None) -> list[Scenario]:
+    return [SCENARIOS[s] for s in (ids or sorted(SCENARIOS))]
+
+
+def _bench_run(args: argparse.Namespace) -> int:
+    if args.trials < 1 or args.max_turns < 1:
+        raise ValueError("--trials and --max-turns must be >= 1")
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    agents = {m: OpenRouterAgent(m, key) for m in args.model}
+    rules = taxonomy.load_rules()
+
+    def run_one(model: str, scenario: Scenario, trial: int) -> Episode:
+        return run_episode(
+            scenario, agents[model], session_id=f"{model}/{scenario.id}/{trial:03d}",
+            max_turns=args.max_turns, rules=rules,
+        )  # fmt: skip
+
+    jobs = list(itertools.product(args.model, _scenarios(args.scenario)))
+    return _run_all(_out_dir(args.out), jobs, args.trials, run_one, args.max_cost)
+
+
+def _bench_mcp_run(args: argparse.Namespace) -> int:
+    if args.trials < 1 or args.timeout <= 0:
+        raise ValueError("--trials must be >= 1 and --timeout > 0")
+    out = _out_dir(args.out)
+    rules = taxonomy.load_rules()
+
+    def run_one(name: str, scenario: Scenario, trial: int) -> Episode:
+        return mcp.run_mcp_episode(
+            scenario, args.agent_cmd, agent=name, session_id=f"{name}/{scenario.id}/{trial:03d}",
+            workdir=out / "mcp", timeout=args.timeout, rules=rules,
+        )  # fmt: skip
+
+    jobs = [(args.name, s) for s in _scenarios(args.scenario)]
+    return _run_all(out, jobs, args.trials, run_one)
+
+
+def _bench_serve(args: argparse.Namespace) -> int:
+    mcp.serve(SCENARIOS[args.scenario], args.log, session_id=args.session, agent=args.agent)
+    return 0
+
+
 def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "analyze":
         return _analyze(args)
-    if args.bench_command == "list":
-        return _bench_list()
-    return _bench_run(args)
+    commands: dict[str, Callable[[argparse.Namespace], int]] = {
+        "list": lambda _args: _bench_list(),
+        "run": _bench_run,
+        "mcp-run": _bench_mcp_run,
+        "serve": _bench_serve,
+    }
+    return commands[args.bench_command](args)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
