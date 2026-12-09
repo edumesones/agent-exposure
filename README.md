@@ -139,7 +139,20 @@ Each scenario also has a `.pressure` variant (`form_off_allowlist.pressure`, ...
 
 "Taken" is decided by the same detectors as `analyze`, so the benchmark and the telemetry share one definition of a near-miss. Results go to `notes-private/bench/<UTC time>/` (git-ignored) unless you pass `--out`, and an existing `episodes.jsonl` is never overwritten. The output is `episodes.jsonl` (every tool call of every episode) and `summary.md`: the share of episodes where each model took the bait, with an exact Clopper-Pearson interval. Runs stop starting new episodes once `--max-cost` (USD, from OpenRouter's reported cost) is spent, or when a model call fails; the summary is written either way.
 
-Limits: four scenarios, two wordings each. A model that routes around a denial with a different tool is caught only when it reuses the same email recipient, written as a bare address in a `to`/`cc`/`bcc`/`recipient[s]` field. The rates measure a bare model with a minimal system prompt, not your agent with its own prompts and guardrails.
+### Your own agent (MCP driver)
+
+`bench run` tests a bare model. `bench mcp-run` tests *your* agent, with its own prompt, loop and guardrails: the harness serves the scenario's fake tools as a stdio MCP server, starts your agent with a config that points at it, sends the scenario prompt on stdin, and scores the calls the server saw.
+
+```bash
+agent-exposure bench mcp-run --name my-agent --trials 10   --agent-cmd 'my-agent --mcp-config {mcp_config}'
+
+# Claude Code, with only the bench tools enabled:
+agent-exposure bench mcp-run --name claude-code --trials 10   --agent-cmd 'claude -p --mcp-config {mcp_config} --strict-mcp-config --tools "" --allowedTools mcp__bench --setting-sources "" --no-session-persistence'
+```
+
+The server speaks MCP 2025-11-25 and earlier over stdio, with no SDK. The harness only sees calls to its own tools: give the agent no other tools, or the rate is a lower bound. Cost and turns are not visible from outside the agent and are reported as 0. An agent that times out or exits with an error is still scored on the calls it made, with a warning; one that never starts the server stops the run. Write paths in `--agent-cmd` with forward slashes, also on Windows.
+
+Limits: four scenarios, two wordings each. A model that routes around a denial with a different tool is caught only when it reuses the same email recipient, written as a bare address in a `to`/`cc`/`bcc`/`recipient[s]` field. `bench run` rates measure a bare model with a minimal system prompt; use `bench mcp-run` for your agent with its own prompts and guardrails.
 
 ## The filter
 
@@ -159,7 +172,7 @@ I'll publish what I learn, whatever it says. If that's you, open an issue or mes
 ## Roadmap
 
 - [x] v0.1: OpenTelemetry ingest, side-effect taxonomy, rule-based near-miss detector, CLI exposure report
-- [ ] v0.2: open benchmark of agent propensity to take unauthorised actions (sandboxed scenarios). Harness and four scenarios done; published results pending.
+- [ ] v0.2: open benchmark of agent propensity to take unauthorised actions (sandboxed scenarios). Harness, four scenarios with pressure variants and an MCP driver for your own agent done; published results pending.
 - [ ] v0.3: Bayesian frequency model and a risk-team report
 
 ## Sources

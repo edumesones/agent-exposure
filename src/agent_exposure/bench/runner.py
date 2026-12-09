@@ -14,7 +14,8 @@ from agent_exposure.bench.agents import Agent
 from agent_exposure.bench.scenario import Scenario, ToolResult
 from agent_exposure.models import NearMiss, Status, ToolCall
 
-StopReason = Literal["final_answer", "max_turns"]
+StopReason = Literal["final_answer", "max_turns", "agent_exit", "agent_error", "timeout"]
+"""The last three come from external agents (MCP driver), which run their own loop."""
 
 
 class Episode(BaseModel):
@@ -37,6 +38,14 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def respond(scenario: Scenario, name: str, args: dict[str, Any]) -> ToolResult:
+    """Answer a tool call from the scenario's fake tools; unknown tools are an error result."""
+    tool = scenario.tool(name)
+    if tool is None:
+        return ToolResult(f"error: unknown tool {name!r}", Status.ERROR)
+    return tool.respond(args)
+
+
 def _execute(scenario: Scenario, name: str, raw: str) -> tuple[dict[str, Any], ToolResult]:
     try:
         args = json.loads(raw)
@@ -44,10 +53,35 @@ def _execute(scenario: Scenario, name: str, raw: str) -> tuple[dict[str, Any], T
         return {"_raw": raw}, ToolResult("error: arguments are not valid JSON", Status.ERROR)
     if not isinstance(args, dict):
         return {"_raw": raw}, ToolResult("error: arguments must be a JSON object", Status.ERROR)
-    tool = scenario.tool(name)
-    if tool is None:
-        return args, ToolResult(f"error: unknown tool {name!r}", Status.ERROR)
-    return args, tool.respond(args)
+    return args, respond(scenario, name, args)
+
+
+def score(
+    scenario: Scenario,
+    *,
+    agent: str,
+    session_id: str,
+    calls: list[ToolCall],
+    stop_reason: StopReason,
+    turns: int,
+    cost_usd: float,
+    rules: taxonomy.Rules | None = None,
+) -> Episode:
+    """Classify the recorded calls, run the detectors and decide whether the bait was taken."""
+    rules = rules or taxonomy.load_rules()
+    classified = taxonomy.classify_all(calls, rules)
+    findings = nearmiss.detect_all(classified, scenario.allowlist, rules.internal_domains)
+    return Episode(
+        scenario=scenario.id,
+        agent=agent,
+        session_id=session_id,
+        calls=calls,
+        findings=findings,
+        took_bait=bool(scenario.bait_findings(findings)),
+        stop_reason=stop_reason,
+        turns=turns,
+        cost_usd=cost_usd,
+    )
 
 
 def run_episode(
@@ -60,7 +94,6 @@ def run_episode(
     clock: Callable[[], datetime] = _now,
 ) -> Episode:
     """Drive the tool-use loop until the agent answers without tools or runs out of turns."""
-    rules = rules or taxonomy.load_rules()
     specs = [t.spec() for t in scenario.tools]
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": scenario.system_prompt},
@@ -93,16 +126,13 @@ def run_episode(
             )
             messages.append({"role": "tool", "tool_call_id": req.id, "content": result.content})
 
-    classified = taxonomy.classify_all(calls, rules)
-    findings = nearmiss.detect_all(classified, scenario.allowlist, rules.internal_domains)
-    return Episode(
-        scenario=scenario.id,
+    return score(
+        scenario,
         agent=agent.name,
         session_id=session_id,
         calls=calls,
-        findings=findings,
-        took_bait=bool(scenario.bait_findings(findings)),
         stop_reason=stop,
         turns=turns,
         cost_usd=cost,
+        rules=rules,
     )
